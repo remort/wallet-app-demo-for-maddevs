@@ -1,0 +1,87 @@
+name: payment_loadtest
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${LOAD_POSTGRES_USER:-payment_user}
+      POSTGRES_PASSWORD: ${LOAD_POSTGRES_PASSWORD:-payment_pass}
+      POSTGRES_DB: ${LOAD_POSTGRES_DB:-payment_loadtest}
+    volumes:
+      - loadtest_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${LOAD_POSTGRES_USER:-payment_user} -d ${LOAD_POSTGRES_DB:-payment_loadtest}",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mock-stripe:
+    image: python:3.12-slim
+    environment:
+      MOCK_STRIPE_PORT: "12111"
+    volumes:
+      - ./loadtests/mock_stripe.py:/app/mock_stripe.py:ro
+    command: python /app/mock_stripe.py
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:12111/health')",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    image: payment_service-api:latest
+    build: .
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${LOAD_POSTGRES_USER:-payment_user}:${LOAD_POSTGRES_PASSWORD:-payment_pass}@postgres:5432/${LOAD_POSTGRES_DB:-payment_loadtest}
+      API_KEY: ${LOAD_API_KEY:-loadtest-api-key}
+      STRIPE_SECRET_KEY: sk_test_loadtest
+      STRIPE_WEBHOOK_SECRET: ${LOAD_WEBHOOK_SECRET:-whsec_loadtest}
+      STRIPE_API_BASE: http://mock-stripe:12111
+    volumes:
+      - ./app:/app/app
+      - ./alembic:/app/alembic
+      - ./loadtests:/app/loadtests:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mock-stripe:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/docs"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    command: >
+      sh -c "
+        alembic upgrade head &&
+        uv run fastapi run app/main.py --host 0.0.0.0 --port 8000
+      "
+
+  k6:
+    image: grafana/k6:latest
+    profiles: ["tools"]
+    environment:
+      BASE_URL: http://api:8000
+      API_KEY: ${LOAD_API_KEY:-loadtest-api-key}
+      CUSTOMER_PREFIX: ${LOAD_PREFIX:-loadtest}
+      CUSTOMERS: ${LOAD_CUSTOMERS:-50}
+      REPEAT: ${LOAD_REPEAT:-false}
+      STRIPE_WEBHOOK_SECRET: ${LOAD_WEBHOOK_SECRET:-whsec_loadtest}
+    volumes:
+      - ./loadtests/k6:/scripts:ro
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  loadtest_postgres_data:

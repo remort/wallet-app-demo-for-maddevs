@@ -1,0 +1,850 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wallet Service — Demo</title>
+  <script src="https://js.stripe.com/v3/"></script>
+  <style>
+    :root {
+      --bg: #f4f6fb;
+      --card: #ffffff;
+      --text: #1b2232;
+      --muted: #6b7387;
+      --line: #e5e8f0;
+      --accent: #635bff;
+      --accent-dark: #4e46e5;
+      --success: #0f8a5f;
+      --success-bg: #e7f7f0;
+      --danger: #c23648;
+      --danger-bg: #fcebed;
+      --warning: #a35c00;
+      --warning-bg: #fff4df;
+      --shadow: 0 10px 30px rgba(28, 38, 68, 0.07);
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
+      background: linear-gradient(180deg, #eef1fb 0%, var(--bg) 260px);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .topbar {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 20px 14px;
+      display: flex;
+      justify-content: space-between;
+      gap: 20px;
+      align-items: flex-end;
+      flex-wrap: wrap;
+    }
+    .topbar h1 { margin: 0 0 6px; font-size: 27px; letter-spacing: -0.02em; }
+    .subtitle { margin: 0; color: var(--muted); font-size: 14px; }
+    .customer-switch {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 240px;
+    }
+    label { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+    input {
+      width: 100%;
+      padding: 11px 13px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      font: inherit;
+      color: var(--text);
+      background: #fff;
+      outline: none;
+      transition: border-color .15s, box-shadow .15s;
+    }
+    input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(99, 91, 255, .12); }
+    .container { max-width: 1180px; margin: 0 auto; padding: 8px 20px 44px; }
+    .grid { display: grid; gap: 18px; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); align-items: start; }
+    .stack { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+    .card {
+      background: var(--card);
+      border: 1px solid rgba(229, 232, 240, .9);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow);
+    }
+    .card h2 { margin: 0 0 14px; font-size: 17px; letter-spacing: -0.01em; }
+    .hint { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 0; }
+    .wallet-card {
+      background: linear-gradient(135deg, #1d194d 0%, #4236d8 62%, #635bff 100%);
+      color: #fff;
+      border: none;
+    }
+    .wallet-card h2 { color: rgba(255,255,255,.75); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+    .wallet-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .balance { font-size: 38px; font-weight: 700; letter-spacing: -0.03em; }
+    .wallet-meta { color: rgba(255,255,255,.72); font-size: 13px; margin-top: 8px; }
+    .btn {
+      border: 0;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform .05s, opacity .15s, background .15s;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .btn.primary { background: var(--accent); color: #fff; }
+    .btn.primary:hover:not(:disabled) { background: var(--accent-dark); }
+    .btn.secondary { background: #eef0ff; color: var(--accent-dark); }
+    .btn.ghost { background: #f5f6fa; color: #454d61; }
+    .btn.light { background: rgba(255,255,255,.16); color: #fff; }
+    .btn.small { padding: 7px 11px; font-size: 13px; }
+    .form-row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+    .field { flex: 1; min-width: 130px; display: flex; flex-direction: column; gap: 6px; }
+    .payment-panel { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 16px; }
+    .payment-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 999px;
+      padding: 4px 9px;
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .badge.pending, .badge.awaiting_payment { background: var(--warning-bg); color: var(--warning); }
+    .badge.succeeded, .badge.paid, .badge.delivered { background: var(--success-bg); color: var(--success); }
+    .badge.failed, .badge.cancelled { background: var(--danger-bg); color: var(--danger); }
+    .card-input {
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #fbfcff;
+      margin: 12px 0 8px;
+    }
+    .error-text { color: var(--danger); font-size: 13px; min-height: 18px; margin: 4px 0 10px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .orders-list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+    .order-item {
+      display: flex;
+      justify-content: space-between;
+      gap: 14px;
+      align-items: center;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 13px 14px;
+      background: #fbfcff;
+      flex-wrap: wrap;
+    }
+    .order-title { font-weight: 700; font-size: 14px; margin-bottom: 4px; }
+    .order-desc { color: var(--muted); font-size: 13px; margin-bottom: 7px; }
+    .order-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+    .order-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+    .empty { color: var(--muted); font-size: 13px; padding: 14px 4px; text-align: center; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; padding: 0 8px 9px; white-space: nowrap; }
+    td { padding: 11px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+    td.num { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
+    td.plus { color: var(--success); }
+    td.minus { color: var(--danger); }
+    .muted { color: var(--muted); }
+    .small { font-size: 12px; }
+    .kind { font-weight: 600; white-space: nowrap; }
+    .kind.topup { color: var(--success); }
+    .kind.order_payment { color: var(--danger); }
+    .kind.order_refund { color: var(--accent-dark); }
+    .cards-hints { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--muted); }
+    .cards-hints li { display: flex; gap: 8px; align-items: flex-start; }
+    .cards-hints code { color: var(--text); background: #f1f3f9; padding: 2px 5px; border-radius: 5px; font-size: 12px; }
+    .warning {
+      background: var(--warning-bg);
+      color: var(--warning);
+      border-radius: 10px;
+      padding: 11px 13px;
+      font-size: 13px;
+      margin-bottom: 14px;
+    }
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      max-width: min(420px, calc(100vw - 40px));
+      background: #1b2232;
+      color: #fff;
+      padding: 12px 15px;
+      border-radius: 11px;
+      box-shadow: 0 12px 30px rgba(0,0,0,.2);
+      font-size: 13px;
+      line-height: 1.4;
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity .18s, transform .18s;
+      z-index: 20;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.success { background: #126b4d; }
+    .toast.error { background: #9d2437; }
+    [hidden] { display: none !important; }
+    @media (max-width: 900px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 560px) {
+      .topbar { align-items: stretch; }
+      .customer-switch { min-width: 0; }
+      .balance { font-size: 32px; }
+      .card { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Wallet Service</h1>
+      <p class="subtitle">Демо: пополнение через Stripe, оплата заказов с баланса, возвраты и история операций</p>
+    </div>
+    <div class="customer-switch">
+      <label for="customer-id">Покупатель (X-Customer-Id)</label>
+      <input id="customer-id" value="buyer-demo" maxlength="64" autocomplete="off" spellcheck="false">
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="stripe-warning" class="warning" hidden>
+      Не задан <code>STRIPE_PUBLISHABLE_KEY</code> в <code>.env</code> — оплата картой в демо недоступна.
+      Добавьте ключ и выполните <code>make restart</code>.
+    </div>
+
+    <div class="grid">
+      <div class="stack">
+        <section class="card wallet-card">
+          <h2>Баланс кошелька</h2>
+          <div class="wallet-row">
+            <div class="balance"><span id="wallet-balance">0.00</span> <span id="wallet-currency">USD</span></div>
+            <button id="refresh-btn" class="btn light small" type="button">Обновить</button>
+          </div>
+          <div class="wallet-meta">Покупатель: <span id="wallet-owner">—</span> · только USD</div>
+        </section>
+
+        <section class="card">
+          <h2>Пополнение через Stripe</h2>
+          <form id="topup-form" class="form-row">
+            <div class="field">
+              <label for="topup-amount">Сумма, USD</label>
+              <input id="topup-amount" value="100.00" inputmode="decimal" autocomplete="off">
+            </div>
+            <button id="create-payment-btn" class="btn primary" type="submit">Создать платёж</button>
+          </form>
+
+          <div id="payment-panel" class="payment-panel" hidden>
+            <div class="payment-head">
+              <span class="mono" id="payment-id"></span>
+              <span id="payment-status" class="badge"></span>
+              <span class="muted small" id="payment-amount"></span>
+            </div>
+            <div id="payment-error" class="error-text" hidden></div>
+            <div id="card-section">
+              <div id="card-element" class="card-input"></div>
+              <div id="card-errors" class="error-text" role="alert"></div>
+              <div class="actions">
+                <button id="pay-btn" class="btn primary" type="button">Оплатить картой</button>
+                <button id="new-payment-btn" class="btn ghost" type="button" hidden>Новый платёж</button>
+              </div>
+            </div>
+          </div>
+          <p class="hint" style="margin-top: 12px">
+            После подтверждения карты платёж обрабатывается webhook'ом Stripe; если webhook не запущен,
+            статус синхронизируется при обновлении платежа через API.
+          </p>
+        </section>
+
+        <section class="card">
+          <div class="actions" style="justify-content: space-between; margin-bottom: 12px">
+            <h2 style="margin: 0">Платежи (пополнения)</h2>
+            <button id="refresh-payments-btn" class="btn ghost small" type="button">Обновить</button>
+          </div>
+          <div id="payments-list" class="orders-list"></div>
+        </section>
+
+        <section class="card">
+          <h2>Заказы</h2>
+          <form id="order-form" class="form-row">
+            <div class="field">
+              <label for="order-amount">Сумма заказа, USD</label>
+              <input id="order-amount" value="80.00" inputmode="decimal" autocomplete="off">
+            </div>
+            <div class="field" style="flex: 2">
+              <label for="order-description">Описание</label>
+              <input id="order-description" placeholder="Например, подписка на месяц" maxlength="255" autocomplete="off">
+            </div>
+            <button class="btn primary" type="submit">Создать заказ</button>
+          </form>
+          <div id="orders-list" class="orders-list"></div>
+        </section>
+      </div>
+
+      <div class="stack">
+        <section class="card">
+          <h2>Тестовые карты Stripe</h2>
+          <ul class="cards-hints">
+            <li><code>4242 4242 4242 4242</code><span>успешная оплата</span></li>
+            <li><code>4000 0000 0000 0002</code><span>отказ карты (generic_decline)</span></li>
+            <li><span>Срок действия — любой будущий, CVC — любые 3 цифры.</span></li>
+          </ul>
+          <p class="hint" style="margin-top: 12px">
+            Для webhook-событий запустите на хосте <code>make stripe-listen</code> и укажите выведенный
+            <code>whsec_...</code> в <code>.env</code>, затем <code>make restart</code>.
+          </p>
+        </section>
+
+        <section class="card">
+          <h2>Проверить сценарии</h2>
+          <p class="hint">
+            Пополните баланс на <code>100.00</code>, создайте два заказа по <code>80.00</code> и оплатите оба —
+            один пройдёт, второй вернёт <code>402 insufficient_funds</code>. Отмена оплаченного заказа
+            возвращает деньги один раз; после выдачи отмена запрещена.
+          </p>
+        </section>
+      </div>
+    </div>
+
+    <section class="card" style="margin-top: 18px">
+      <div class="actions" style="justify-content: space-between; margin-bottom: 12px">
+        <h2 style="margin: 0">История операций</h2>
+        <button id="refresh-history-btn" class="btn ghost small" type="button">Обновить</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Операция</th>
+              <th>Сумма</th>
+              <th>Баланс после</th>
+              <th>Основание</th>
+              <th>Дата</th>
+            </tr>
+          </thead>
+          <tbody id="transactions-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    (() => {
+      const state = {
+        apiKey: "",
+        publishableKey: "",
+        stripe: null,
+        cardElement: null,
+        payments: [],
+        currentPayment: null,
+        creating: false,
+        paying: false,
+      };
+
+      const $ = (id) => document.getElementById(id);
+      const STATUS_LABELS = {
+        pending: "Ожидает оплаты",
+        succeeded: "Оплачено",
+        failed: "Ошибка",
+        awaiting_payment: "Ожидает платежа",
+        paid: "Оплачен",
+        cancelled: "Отменён",
+        delivered: "Выдан",
+      };
+
+      const KIND_LABELS = {
+        topup: "Пополнение",
+        order_payment: "Оплата заказа",
+        order_refund: "Возврат заказа",
+      };
+
+      function escapeHtml(value) {
+        return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+          "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+        }[ch]));
+      }
+
+      function money(value) {
+        const n = Number(value);
+        return Number.isFinite(n) ? n.toFixed(2) : "0.00";
+      }
+
+      function formatDate(value) {
+        if (!value) return "";
+        const s = String(value);
+        const d = new Date(/[zZ]|[+-]\d\d:\d\d$/.test(s) ? s : `${s}Z`);
+        if (Number.isNaN(d.getTime())) return s;
+        return d.toLocaleString("ru-RU", {
+          day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+        });
+      }
+
+      let toastTimer = null;
+      function showToast(message, type = "info") {
+        const el = $("toast");
+        el.textContent = message;
+        el.className = `toast show ${type}`;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { el.className = "toast"; }, 4500);
+      }
+
+      function customerId() {
+        return $("customer-id").value.trim();
+      }
+
+      function validateCustomer() {
+        const id = customerId();
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+          showToast("X-Customer-Id: только латиница, цифры, _ и -, до 64 символов", "error");
+          return false;
+        }
+        return true;
+      }
+
+      async function api(path, options = {}) {
+        const { method = "GET", body, headers = {} } = options;
+        const reqHeaders = {
+          "X-API-Key": state.apiKey,
+          "X-Customer-Id": customerId(),
+          ...headers,
+        };
+        if (body !== undefined) reqHeaders["Content-Type"] = "application/json";
+        const response = await fetch(path, {
+          method,
+          headers: reqHeaders,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+        let data = null;
+        try { data = await response.json(); } catch (_) { /* ignore */ }
+        if (!response.ok) {
+          const detail = data && data.detail;
+          const code = detail && typeof detail === "object" ? detail.code : undefined;
+          let message = response.statusText || "Ошибка запроса";
+          if (typeof detail === "string") message = detail;
+          else if (detail && typeof detail === "object") {
+            message = detail.message || detail.code || message;
+            if (detail.balance !== undefined && detail.required !== undefined) {
+              message += ` (баланс ${detail.balance}, нужно ${detail.required})`;
+            }
+          }
+          const err = new Error(message);
+          err.status = response.status;
+          err.code = code;
+          err.data = data;
+          throw err;
+        }
+        return data;
+      }
+
+      function renderPayment() {
+        const payment = state.currentPayment;
+        if (!payment) {
+          $("payment-panel").hidden = true;
+          return;
+        }
+        $("payment-panel").hidden = false;
+        $("payment-id").textContent = payment.payment_id;
+        $("payment-amount").textContent = `${money(payment.amount)} ${payment.currency || "USD"}`;
+        const badge = $("payment-status");
+        badge.className = `badge ${payment.status}`;
+        badge.textContent = STATUS_LABELS[payment.status] || payment.status;
+
+        const failed = payment.status === "failed";
+        $("payment-error").hidden = !failed;
+        $("payment-error").textContent = failed
+          ? [payment.failure_code, payment.failure_message].filter(Boolean).join(" — ")
+          : "";
+
+        const pending = payment.status === "pending";
+        $("card-section").hidden = !pending;
+        $("pay-btn").hidden = !pending;
+        $("new-payment-btn").hidden = pending;
+        $("pay-btn").disabled = state.paying || !state.stripe || !state.cardElement;
+        $("pay-btn").textContent = state.paying ? "Оплата…" : "Оплатить картой";
+        $("create-payment-btn").disabled = state.creating || pending;
+        $("create-payment-btn").textContent = state.creating ? "Создание…" : "Создать платёж";
+      }
+
+      function resetPayment() {
+        state.currentPayment = null;
+        $("card-errors").textContent = "";
+        renderPayment();
+      }
+
+      async function refreshWallet() {
+        if (!validateCustomer()) return;
+        const wallet = await api("/api/v1/wallet");
+        $("wallet-balance").textContent = money(wallet.balance);
+        $("wallet-currency").textContent = wallet.currency;
+        $("wallet-owner").textContent = wallet.customer_id;
+      }
+
+      async function refreshTransactions() {
+        if (!validateCustomer()) return;
+        const result = await api("/api/v1/wallet/transactions?limit=50");
+        const body = $("transactions-body");
+        const items = result.items || [];
+        if (!items.length) {
+          body.innerHTML = '<tr><td colspan="5" class="empty">Операций пока нет</td></tr>';
+          return;
+        }
+        body.innerHTML = items.map((tx) => {
+          const amount = Number(tx.amount);
+          return `
+            <tr>
+              <td><span class="kind ${escapeHtml(tx.kind)}">${escapeHtml(KIND_LABELS[tx.kind] || tx.kind)}</span></td>
+              <td class="num ${amount >= 0 ? "plus" : "minus"}">${amount > 0 ? "+" : ""}${money(tx.amount)} ${escapeHtml(tx.currency)}</td>
+              <td class="num">${money(tx.balance_after)}</td>
+              <td>
+                <span class="mono" title="${escapeHtml(tx.reference_id)}">${escapeHtml(String(tx.reference_id).slice(0, 8))}…</span>
+                <div class="muted small">${escapeHtml(tx.description || "")}</div>
+              </td>
+              <td class="muted small">${escapeHtml(formatDate(tx.created_at))}</td>
+            </tr>
+          `;
+        }).join("");
+      }
+
+      function renderPayments(payments) {
+        const list = $("payments-list");
+        if (!payments.length) {
+          list.innerHTML = '<div class="empty">Платежей пока нет</div>';
+          return;
+        }
+        list.innerHTML = payments.map((payment) => {
+          const pending = payment.status === "pending";
+          const failure = payment.status === "failed"
+            ? [payment.failure_code, payment.failure_message].filter(Boolean).join(" — ")
+            : "";
+          return `
+            <div class="order-item">
+              <div>
+                <div class="order-title">${money(payment.amount)} ${escapeHtml(payment.currency || "USD")}
+                  <span class="mono">${escapeHtml(String(payment.payment_id).slice(0, 8))}…</span>
+                </div>
+                <div class="order-desc">${escapeHtml(payment.description || "Пополнение")}</div>
+                <div class="order-meta">
+                  <span class="badge ${escapeHtml(payment.status)}">${escapeHtml(STATUS_LABELS[payment.status] || payment.status)}</span>
+                  <span class="muted small">${escapeHtml(formatDate(payment.created_at))}</span>
+                </div>
+                ${failure ? `<div class="muted small" style="margin-top: 6px; color: var(--danger)">${escapeHtml(failure)}</div>` : ""}
+              </div>
+              <div class="order-actions">
+                ${pending ? `<button class="btn primary small" data-payment-action="pay" data-id="${escapeHtml(payment.payment_id)}">Оплатить</button>` : ""}
+                ${pending ? `<button class="btn ghost small" data-payment-action="check" data-id="${escapeHtml(payment.payment_id)}">Проверить статус</button>` : ""}
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      async function refreshPayments() {
+        if (!validateCustomer()) return;
+        const payments = await api("/api/v1/payments?limit=50");
+        state.payments = payments;
+        renderPayments(payments);
+      }
+
+      function renderOrders(orders) {
+        const list = $("orders-list");
+        if (!orders.length) {
+          list.innerHTML = '<div class="empty">Заказов пока нет</div>';
+          return;
+        }
+        list.innerHTML = orders.map((order) => `
+          <div class="order-item">
+            <div>
+              <div class="order-title">Заказ <span class="mono">${escapeHtml(String(order.order_id).slice(0, 8))}…</span></div>
+              <div class="order-desc">${escapeHtml(order.description || "Без описания")}</div>
+              <div class="order-meta">
+                <strong>${money(order.amount)} ${escapeHtml(order.currency)}</strong>
+                <span class="badge ${escapeHtml(order.status)}">${escapeHtml(STATUS_LABELS[order.status] || order.status)}</span>
+              </div>
+            </div>
+            <div class="order-actions">
+              ${order.status === "awaiting_payment" ? `<button class="btn primary small" data-action="pay" data-id="${escapeHtml(order.order_id)}">Оплатить</button>` : ""}
+              ${(order.status === "awaiting_payment" || order.status === "paid") ? `<button class="btn ghost small" data-action="cancel" data-id="${escapeHtml(order.order_id)}">${order.status === "paid" ? "Отменить и вернуть" : "Отменить"}</button>` : ""}
+              ${order.status === "awaiting_payment" ? `<button class="btn ghost small" data-action="race" data-id="${escapeHtml(order.order_id)}" title="Отправить pay и cancel одновременно">Pay + Cancel</button>` : ""}
+              ${order.status === "paid" ? `<button class="btn secondary small" data-action="deliver" data-id="${escapeHtml(order.order_id)}">Выдать</button>` : ""}
+              ${order.status === "paid" ? `<button class="btn ghost small" data-action="pay" data-id="${escapeHtml(order.order_id)}" title="Повторный запрос оплаты — проверка идемпотентности">Повторить оплату</button>` : ""}
+              ${order.status === "cancelled" ? `<button class="btn ghost small" data-action="cancel" data-id="${escapeHtml(order.order_id)}" title="Повторная отмена — проверка идемпотентности">Повторить отмену</button>` : ""}
+            </div>
+          </div>
+        `).join("");
+      }
+
+      async function refreshOrders() {
+        if (!validateCustomer()) return;
+        const orders = await api("/api/v1/orders?limit=50");
+        renderOrders(orders);
+      }
+
+      async function refreshAll() {
+        try {
+          await Promise.all([
+            refreshWallet(),
+            refreshTransactions(),
+            refreshOrders(),
+            refreshPayments(),
+          ]);
+        } catch (err) {
+          showToast(err.message || "Не удалось загрузить данные", "error");
+        }
+      }
+
+      async function syncPayment(paymentId) {
+        try {
+          const details = await api(`/api/v1/payments/${paymentId}`);
+          if (state.currentPayment && state.currentPayment.payment_id === paymentId) {
+            state.currentPayment = { ...state.currentPayment, ...details };
+            renderPayment();
+          }
+          await Promise.all([refreshWallet(), refreshTransactions(), refreshPayments()]);
+          return details;
+        } catch (err) {
+          showToast(err.message || "Не удалось обновить платёж", "error");
+          return null;
+        }
+      }
+
+      function initStripe() {
+        if (!state.publishableKey || !state.publishableKey.startsWith("pk_") || typeof window.Stripe !== "function") {
+          $("stripe-warning").hidden = false;
+          return;
+        }
+        state.stripe = window.Stripe(state.publishableKey);
+        const elements = state.stripe.elements();
+        state.cardElement = elements.create("card", {
+          hidePostalCode: true,
+          style: {
+            base: {
+              fontSize: "16px",
+              color: "#1b2232",
+              fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+              "::placeholder": { color: "#8a90a2" },
+            },
+            invalid: { color: "#c23648" },
+          },
+        });
+        state.cardElement.mount("#card-element");
+        state.cardElement.on("change", (event) => {
+          $("card-errors").textContent = event.error ? event.error.message : "";
+        });
+      }
+
+      $("topup-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (state.creating) return;
+        const amount = $("topup-amount").value.trim();
+        if (!/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) {
+          showToast("Введите положительную сумму с точностью до центов", "error");
+          return;
+        }
+        if (!validateCustomer()) return;
+        state.creating = true;
+        renderPayment();
+        try {
+          const key = `demo-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          const payment = await api("/api/v1/payments", {
+            method: "POST",
+            headers: { "Idempotency-Key": key },
+            body: { amount, currency: "USD", description: "Demo top-up" },
+          });
+          state.currentPayment = payment;
+          $("card-errors").textContent = "";
+          renderPayment();
+          await refreshPayments();
+          showToast("Платёж создан — введите тестовую карту", "info");
+        } catch (err) {
+          showToast(err.message || "Не удалось создать платёж", "error");
+        } finally {
+          state.creating = false;
+          renderPayment();
+        }
+      });
+
+      $("new-payment-btn").addEventListener("click", () => {
+        resetPayment();
+      });
+
+      $("pay-btn").addEventListener("click", async () => {
+        const payment = state.currentPayment;
+        if (!payment || payment.status !== "pending" || state.paying) return;
+        if (!state.stripe || !state.cardElement) {
+          $("stripe-warning").hidden = false;
+          return;
+        }
+        state.paying = true;
+        $("card-errors").textContent = "";
+        renderPayment();
+        try {
+          const result = await state.stripe.confirmCardPayment(payment.client_secret, {
+            payment_method: { card: state.cardElement },
+          });
+          if (result.error) {
+            $("card-errors").textContent = result.error.message || "Ошибка оплаты";
+            showToast(result.error.message || "Платёж отклонён", "error");
+          } else if (result.paymentIntent && result.paymentIntent.status === "succeeded") {
+            state.currentPayment = { ...payment, status: "succeeded" };
+            showToast("Оплата прошла успешно", "success");
+          }
+          await syncPayment(payment.payment_id);
+        } catch (err) {
+          showToast(err.message || "Ошибка подтверждения оплаты", "error");
+        } finally {
+          state.paying = false;
+          renderPayment();
+        }
+      });
+
+      $("order-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const amount = $("order-amount").value.trim();
+        if (!/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) {
+          showToast("Введите положительную сумму заказа", "error");
+          return;
+        }
+        if (!validateCustomer()) return;
+        const description = $("order-description").value.trim();
+        try {
+          const order = await api("/api/v1/orders", {
+            method: "POST",
+            body: { amount, currency: "USD", ...(description ? { description } : {}) },
+          });
+          $("order-description").value = "";
+          showToast(`Заказ ${order.order_id.slice(0, 8)}… создан`, "success");
+          await refreshOrders();
+        } catch (err) {
+          showToast(err.message || "Не удалось создать заказ", "error");
+        }
+      });
+
+      $("payments-list").addEventListener("click", async (event) => {
+        const button = event.target.closest("button[data-payment-action]");
+        if (!button) return;
+        const paymentId = button.dataset.id;
+        const action = button.dataset.paymentAction;
+        const payment = state.payments.find((item) => item.payment_id === paymentId);
+        if (action === "pay" && payment) {
+          state.currentPayment = payment;
+          $("card-errors").textContent = "";
+          renderPayment();
+          $("payment-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+          if (!state.publishableKey || !state.cardElement) {
+            $("stripe-warning").hidden = false;
+          }
+          return;
+        }
+        if (action === "check") {
+          button.disabled = true;
+          try {
+            const details = await api(`/api/v1/payments/${encodeURIComponent(paymentId)}`);
+            showToast(`Статус платежа: ${STATUS_LABELS[details.status] || details.status}`, details.status === "failed" ? "error" : "success");
+            if (state.currentPayment && state.currentPayment.payment_id === paymentId) {
+              state.currentPayment = { ...state.currentPayment, ...details };
+              renderPayment();
+            }
+            await Promise.all([refreshWallet(), refreshTransactions(), refreshPayments()]);
+          } catch (err) {
+            showToast(err.message || "Не удалось проверить платёж", "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+      });
+
+      $("orders-list").addEventListener("click", async (event) => {
+        const button = event.target.closest("button[data-action]");
+        if (!button) return;
+        const action = button.dataset.action;
+        const orderId = button.dataset.id;
+        if (!validateCustomer()) return;
+        button.disabled = true;
+        try {
+          if (action === "race") {
+            const [payResult, cancelResult] = await Promise.allSettled([
+              api(`/api/v1/orders/${encodeURIComponent(orderId)}/pay`, { method: "POST" }),
+              api(`/api/v1/orders/${encodeURIComponent(orderId)}/cancel`, { method: "POST" }),
+            ]);
+            const payOk = payResult.status === "fulfilled";
+            const cancelOk = cancelResult.status === "fulfilled";
+            await refreshAll();
+            if (payOk && cancelOk) {
+              showToast("Гонка: pay выполнен, затем cancel вернул деньги. Итог: заказ отменён, баланс не изменился", "success");
+            } else if (cancelOk && !payOk && payResult.reason && payResult.reason.code === "order_cancelled") {
+              showToast("Гонка: cancel успел раньше, pay получил 409 order_cancelled. Итог: заказ отменён, списания не было", "success");
+            } else {
+              showToast("Гонка завершилась с неожиданным исходом — проверьте историю и статус заказа", "error");
+            }
+            return;
+          }
+          const result = await api(`/api/v1/orders/${encodeURIComponent(orderId)}/${action}`, {
+            method: "POST",
+          });
+          if (action === "pay") {
+            showToast(result.idempotent ? "Заказ уже был оплачен — повторного списания нет" : `Списано ${money(result.amount)} ${result.currency}`, "success");
+          } else if (action === "cancel") {
+            if (result.idempotent) {
+              showToast("Заказ уже был отменён — повторного возврата нет", "success");
+            } else {
+              const refunded = Number(result.refunded_amount);
+              showToast(refunded > 0 ? `Возвращено ${money(result.refunded_amount)} ${result.currency}` : "Заказ отменён", "success");
+            }
+          } else {
+            showToast("Заказ выдан", "success");
+          }
+          await refreshAll();
+        } catch (err) {
+          const suffix = err.code ? ` (${err.code})` : "";
+          showToast(`${err.message}${suffix}`, "error");
+          await Promise.allSettled([refreshWallet(), refreshTransactions(), refreshOrders()]);
+        } finally {
+          button.disabled = false;
+        }
+      });
+
+      $("customer-id").addEventListener("change", async (event) => {
+        const value = event.target.value.trim();
+        event.target.value = value;
+        if (!validateCustomer()) return;
+        localStorage.setItem("demo_customer_id", value);
+        resetPayment();
+        await refreshAll();
+      });
+
+      $("customer-id").addEventListener("keydown", (event) => {
+        if (event.key === "Enter") event.target.blur();
+      });
+
+      $("refresh-btn").addEventListener("click", refreshAll);
+      $("refresh-history-btn").addEventListener("click", () => refreshAll());
+      $("refresh-payments-btn").addEventListener("click", () => refreshAll());
+
+      async function init() {
+        const savedCustomer = localStorage.getItem("demo_customer_id");
+        if (savedCustomer) $("customer-id").value = savedCustomer;
+        try {
+          const config = await fetch("/api/v1/demo/config").then((r) => r.json());
+          state.apiKey = config.api_key || "";
+          state.publishableKey = config.publishable_key || "";
+        } catch (err) {
+          showToast("Не удалось получить конфигурацию демо", "error");
+          return;
+        }
+        initStripe();
+        renderPayment();
+        await refreshAll();
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
