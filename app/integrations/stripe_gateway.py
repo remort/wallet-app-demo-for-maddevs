@@ -54,6 +54,8 @@ class StripeGateway(Protocol):
 
     def verify_webhook(self, raw_body: bytes, signature: str) -> StripeEvent: ...
 
+    async def aclose(self) -> None: ...
+
 
 def verify_stripe_signature(
     raw_body: bytes, signature: str, secret: str, tolerance_seconds: int = 300
@@ -116,6 +118,25 @@ class HttpStripeGateway:
         )
         self.api_base = (api_base or settings.STRIPE_API_BASE).rstrip("/")
         self.timeout = timeout
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                auth=(self.secret_key, ""),
+                timeout=self.timeout,
+                limits=httpx.Limits(
+                    max_connections=100,
+                    max_keepalive_connections=20,
+                    keepalive_expiry=30.0,
+                ),
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
 
     async def _request(
         self, method: str, path: str, *, data: dict | None = None,
@@ -124,16 +145,12 @@ class HttpStripeGateway:
         if not self.secret_key:
             raise StripeError("stripe_not_configured", "STRIPE_SECRET_KEY is not configured", 503)
         try:
-            async with httpx.AsyncClient(
-                auth=(self.secret_key, ""),
-                timeout=self.timeout,
-            ) as client:
-                response = await client.request(
-                    method,
-                    f"{self.api_base}{path}",
-                    data=data,
-                    headers=headers,
-                )
+            response = await self._get_client().request(
+                method,
+                f"{self.api_base}{path}",
+                data=data,
+                headers=headers,
+            )
         except httpx.HTTPError as exc:
             log.error("Stripe request failed: %s", exc)
             raise StripeError("stripe_unavailable", "Stripe API is unavailable", 502) from exc

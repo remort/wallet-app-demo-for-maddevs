@@ -1,7 +1,11 @@
 import asyncio
 from decimal import Decimal
 
-from app.integrations.stripe_gateway import StripeError
+from sqlalchemy import select
+
+from app.db.models import Payment, PaymentStatus
+from app.db.session import AsyncDBSession
+from app.integrations.stripe_gateway import HttpStripeGateway, StripeError
 from tests.conftest import (
     confirm_topup,
     create_topup,
@@ -150,6 +154,59 @@ async def test_idempotent_payment_create_and_conflict(
     r = await client.get("/api/v1/payments", headers=api_headers("buyer-1"))
     assert r.status_code == 200
     assert len(r.json()) == 1
+
+
+async def test_stripe_http_calls_do_not_hold_db_transaction(
+    client, fake_gateway, api_headers
+):
+    seen_status = {}
+
+    async def check_create(metadata):
+        async with AsyncDBSession() as session:
+            payment = await session.scalar(
+                select(Payment).where(Payment.payment_id == metadata["payment_id"])
+            )
+            seen_status["value"] = payment.status if payment else None
+
+    fake_gateway.before_create = check_create
+    payment = await create_topup(
+        client, api_headers, "10.00", idempotency_key="tx-outside-create"
+    )
+    assert seen_status["value"] == PaymentStatus.PENDING
+
+    async def check_retrieve(intent_id):
+        # No transaction/lock must stay open while Stripe is being called.
+        async with AsyncDBSession() as session:
+            async with session.begin():
+                await session.execute(
+                    select(Payment)
+                    .where(Payment.stripe_payment_intent_id == intent_id)
+                    .with_for_update(nowait=True)
+                )
+        seen_status["retrieve_locked"] = True
+
+    fake_gateway.before_retrieve = check_retrieve
+    fake_gateway.mark_succeeded(fake_gateway.intent_for_payment(payment["payment_id"]).id)
+    r = await client.get(
+        f"/api/v1/payments/{payment['payment_id']}", headers=api_headers()
+    )
+    assert r.status_code == 200
+    assert r.json()["status"] == "succeeded"
+    assert seen_status["retrieve_locked"] is True
+
+
+async def test_http_stripe_gateway_reuses_http_client():
+    gateway = HttpStripeGateway(secret_key="sk_test_dummy", api_base="https://stripe.test")
+    try:
+        client = gateway._get_client()
+        assert gateway._get_client() is client
+        assert not client.is_closed
+    finally:
+        await gateway.aclose()
+    assert client.is_closed
+    replacement = gateway._get_client()
+    assert replacement is not client
+    await gateway.aclose()
 
 
 async def test_payment_stripe_error_does_not_credit(client, fake_gateway, api_headers):

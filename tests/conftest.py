@@ -61,6 +61,8 @@ class FakeStripeGateway:
         self.create_calls: list[str] = []
         self.retrieve_calls: list[str] = []
         self.next_error: StripeError | None = None
+        self.before_create = None
+        self.before_retrieve = None
         self._counter = 0
 
     async def create_payment_intent(
@@ -72,6 +74,8 @@ class FakeStripeGateway:
         description: str = "",
     ) -> StripePaymentIntent:
         self.create_calls.append(idempotency_key)
+        if self.before_create is not None:
+            await self.before_create(metadata)
         if self.next_error is not None:
             error = self.next_error
             self.next_error = None
@@ -91,6 +95,8 @@ class FakeStripeGateway:
 
     async def retrieve_payment_intent(self, intent_id: str) -> StripePaymentIntent:
         self.retrieve_calls.append(intent_id)
+        if self.before_retrieve is not None:
+            await self.before_retrieve(intent_id)
         record = self.by_intent_id[intent_id]
         return record.intent
 
@@ -102,6 +108,9 @@ class FakeStripeGateway:
             type=event["type"],
             payment_intent=event.get("data", {}).get("object", {}),
         )
+
+    async def aclose(self) -> None:
+        return None
 
     def intent_for_payment(self, payment_id: str) -> StripePaymentIntent:
         for record in self.by_intent_id.values():

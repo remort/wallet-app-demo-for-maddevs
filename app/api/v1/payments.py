@@ -25,7 +25,6 @@ router = APIRouter(
 @router.post(
     "/payments", status_code=HTTPStatus.CREATED, response_model=PaymentCreateResponse
 )
-@managed_db_session
 async def create_payment(
     payment_data: PaymentCreate,
     customer_id: str = Depends(get_customer_id),
@@ -60,7 +59,6 @@ async def list_payments(
 
 
 @router.get("/payments/{payment_id}", response_model=PaymentDetailResponse)
-@managed_db_session
 async def get_payment(
     payment_id: str,
     customer_id: str = Depends(get_customer_id),

@@ -1,4 +1,6 @@
-.PHONY: help up down build logs restart restart-api clean migrate migrate-create shell db-shell status test stripe-listen load-up load-down load-seed load-clean load-verify load-smoke load-read load-flow load-hot-wallet load-payments load-webhook load-race
+.PHONY: help up down build logs restart restart-api clean migrate migrate-create seed shell db-shell status test stripe-listen load-up load-down load-seed load-clean load-verify load-smoke load-read load-flow load-hot-wallet load-payments load-webhook load-race
+
+DEMO_CUSTOMER ?= buyer-demo
 
 help:
 	@echo "Available commands:"
@@ -12,6 +14,7 @@ help:
 	@echo "  make clean       - Remove containers and volumes"
 	@echo "  make migrate     - Run database migrations"
 	@echo "  make migrate-create msg='message' - Create new migration"
+	@echo "  make seed        - Reset and seed demo data (DEMO_CUSTOMER=buyer-demo)"
 	@echo "  make test        - Run pytest"
 	@echo "  make load-up     - Start mock Stripe + isolated load-test API containers"
 	@echo "  make load-down   - Stop load-test containers"
@@ -56,6 +59,9 @@ migrate:
 
 migrate-create:
 	docker compose exec api alembic revision --autogenerate -m "$(msg)"
+
+seed:
+	docker compose run --rm api sh -c "alembic upgrade head && python -m app.seed_demo --customer '$(DEMO_CUSTOMER)'"
 
 shell:
 	docker compose exec api python

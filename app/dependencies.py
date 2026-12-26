@@ -1,4 +1,5 @@
 import re
+from functools import lru_cache
 from http import HTTPStatus
 from typing import Annotated
 
@@ -51,7 +52,9 @@ def db_session_dependency(request: Request) -> AsyncSession:
     return request.scope["db_session"]
 
 
+@lru_cache(maxsize=1)
 def get_stripe_gateway() -> StripeGateway:
+    # One shared gateway (and one pooled httpx client) per process.
     return HttpStripeGateway()
 
 

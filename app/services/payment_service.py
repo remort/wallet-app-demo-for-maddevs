@@ -28,57 +28,63 @@ class PaymentService:
         self.wallet_repo = WalletRepository(session)
         self.webhook_repo = WebhookEventRepository(session)
 
-    @managed_db_session
     async def create_payment(
         self,
         create_data: PaymentCreate,
         customer_id: str,
         idempotency_key: str,
     ) -> Payment:
-        payment_id = str(uuid.uuid4())
-        payment, inserted = await self.payment_repo.create_idempotent(
-            payment_id=payment_id,
-            customer_id=customer_id,
-            idempotency_key=idempotency_key,
-            values={
-                "amount": create_data.amount,
-                "currency": create_data.currency,
-                "description": create_data.description or "",
-                "status": PaymentStatus.PENDING,
-            },
-        )
-        if not inserted:
-            if (
-                payment.amount != create_data.amount
-                or payment.currency != create_data.currency
-                or payment.description != (create_data.description or "")
-            ):
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "code": "idempotency_conflict",
-                        "message": "Idempotency-Key was used with different payload",
-                    },
-                )
+        # Keep the Stripe HTTP call outside a DB transaction: commit the pending
+        # payment first, call Stripe, then persist the intent in a short transaction.
+        async with self.session.begin():
+            payment_id = str(uuid.uuid4())
+            payment, inserted = await self.payment_repo.create_idempotent(
+                payment_id=payment_id,
+                customer_id=customer_id,
+                idempotency_key=idempotency_key,
+                values={
+                    "amount": create_data.amount,
+                    "currency": create_data.currency,
+                    "description": create_data.description or "",
+                    "status": PaymentStatus.PENDING,
+                },
+            )
+            if not inserted:
+                if (
+                    payment.amount != create_data.amount
+                    or payment.currency != create_data.currency
+                    or payment.description != (create_data.description or "")
+                ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "idempotency_conflict",
+                            "message": "Idempotency-Key was used with different payload",
+                        },
+                    )
 
-        if payment.stripe_client_secret is None:
-            amount_minor = int((payment.amount * Decimal("100")).to_integral_exact())
-            try:
-                intent = await self.gateway.create_payment_intent(
-                    amount_minor=amount_minor,
-                    currency=payment.currency,
-                    metadata={
-                        "payment_id": payment.payment_id,
-                        "customer_id": payment.customer_id,
-                    },
-                    idempotency_key=f"topup:{payment.payment_id}",
-                    description=payment.description,
-                )
-            except StripeError as exc:
-                raise HTTPException(
-                    status_code=400 if exc.status_code == 400 else 502,
-                    detail={"code": exc.code, "message": exc.message},
-                ) from exc
+        if payment.stripe_client_secret is not None:
+            return payment
+
+        amount_minor = int((payment.amount * Decimal("100")).to_integral_exact())
+        try:
+            intent = await self.gateway.create_payment_intent(
+                amount_minor=amount_minor,
+                currency=payment.currency,
+                metadata={
+                    "payment_id": payment.payment_id,
+                    "customer_id": payment.customer_id,
+                },
+                idempotency_key=f"topup:{payment.payment_id}",
+                description=payment.description,
+            )
+        except StripeError as exc:
+            raise HTTPException(
+                status_code=400 if exc.status_code == 400 else 502,
+                detail={"code": exc.code, "message": exc.message},
+            ) from exc
+
+        async with self.session.begin():
             locked = await self.payment_repo.get_by_db_id(payment.id, for_update=True)
             if locked is None:
                 raise RuntimeError("Payment disappeared")
@@ -88,29 +94,37 @@ class PaymentService:
             payment = locked
         return payment
 
-    @managed_db_session
     async def get_payment(self, payment_id: str, customer_id: str) -> Payment:
-        payment = await self.payment_repo.get_by_id(payment_id, customer_id)
-        if payment is None:
-            raise HTTPException(
-                status_code=404,
-                detail={"code": "payment_not_found", "message": "Payment not found"},
+        async with self.session.begin():
+            payment = await self.payment_repo.get_by_id(payment_id, customer_id)
+            if payment is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail={"code": "payment_not_found", "message": "Payment not found"},
+                )
+            payment_db_id = payment.id
+            intent_id = (
+                payment.stripe_payment_intent_id
+                if payment.status != PaymentStatus.SUCCEEDED
+                else None
             )
 
-        if (
-            payment.status != PaymentStatus.SUCCEEDED
-            and payment.stripe_payment_intent_id
-        ):
+        if intent_id:
             try:
-                intent = await self.gateway.retrieve_payment_intent(
-                    payment.stripe_payment_intent_id
-                )
+                # Network call happens outside the transaction and without row locks.
+                intent = await self.gateway.retrieve_payment_intent(intent_id)
             except StripeError as exc:
                 log.warning("Unable to sync payment %s: %s", payment_id, exc)
             else:
-                await self._apply_intent_snapshot(payment, intent)
+                async with self.session.begin():
+                    locked = await self.payment_repo.get_by_db_id(
+                        payment_db_id, for_update=True
+                    )
+                    if locked is not None:
+                        await self._apply_intent_snapshot_locked(locked, intent)
+                        payment = locked
 
-        return await self.payment_repo.get_by_id(payment_id, customer_id)
+        return payment
 
     @managed_db_session
     async def list_payments(
@@ -174,36 +188,18 @@ class PaymentService:
                 payment, "canceled", "Payment intent was canceled"
             )
 
-    async def _apply_intent_snapshot(self, payment: Payment, intent) -> None:
+    async def _apply_intent_snapshot_locked(self, payment: Payment, intent) -> None:
         if intent.status == "succeeded":
-            await self.apply_success(payment.id)
+            await self._apply_success_locked(payment)
         elif intent.status == "canceled":
-            await self.apply_failure(
-                payment.id, "canceled", "Payment intent was canceled"
+            await self._apply_failure_locked(
+                payment, "canceled", "Payment intent was canceled"
             )
         elif intent.last_payment_error:
             error = intent.last_payment_error
             code = error.get("decline_code") or error.get("code") or "payment_failed"
             message = error.get("message") or "Payment failed"
-            await self.apply_failure(payment.id, code, message)
-
-    @managed_db_session
-    async def apply_success(self, payment_db_id: int) -> Payment | None:
-        payment = await self.payment_repo.get_by_db_id(payment_db_id, for_update=True)
-        if payment is None:
-            return None
-        await self._apply_success_locked(payment)
-        return payment
-
-    @managed_db_session
-    async def apply_failure(
-        self, payment_db_id: int, code: str, message: str
-    ) -> Payment | None:
-        payment = await self.payment_repo.get_by_db_id(payment_db_id, for_update=True)
-        if payment is None:
-            return None
-        await self._apply_failure_locked(payment, code, message)
-        return payment
+            await self._apply_failure_locked(payment, code, message)
 
     async def _apply_success_locked(self, payment: Payment) -> None:
         if payment.status == PaymentStatus.SUCCEEDED:

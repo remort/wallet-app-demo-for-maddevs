@@ -8,6 +8,8 @@ from starlette.middleware import Middleware
 
 from app.api.v1 import demo, orders, payments, wallets, webhooks
 from app.db.session import AsyncDBSession, DBSessionMiddleware, engine
+from app.dependencies import get_stripe_gateway
+from app.integrations.stripe_gateway import HttpStripeGateway
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
@@ -20,6 +22,9 @@ async def lifespan(app: FastAPI):
     log.info("Application started successfully")
     yield
     log.info("Shutting down...")
+    gateway = get_stripe_gateway()
+    if isinstance(gateway, HttpStripeGateway):
+        await gateway.aclose()
     await engine.dispose()
 
 

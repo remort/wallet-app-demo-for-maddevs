@@ -348,6 +348,16 @@
         paying: false,
       };
 
+      const PAYMENT_POLL = {
+        baseDelayMs: 3000,
+        maxDelayMs: 15000,
+        maxAttempts: 12,
+        maxPayments: 5,
+      };
+      let paymentPollTimer = null;
+      let paymentPollAttempts = 0;
+      let paymentPollBusy = false;
+
       const $ = (id) => document.getElementById(id);
       const STATUS_LABELS = {
         pending: "Ожидает оплаты",
@@ -463,8 +473,9 @@
           : "";
 
         const pending = payment.status === "pending";
-        $("card-section").hidden = !pending;
-        $("pay-btn").hidden = !pending;
+        const payable = pending && Boolean(payment.client_secret);
+        $("card-section").hidden = !payable;
+        $("pay-btn").hidden = !payable;
         $("new-payment-btn").hidden = pending;
         $("pay-btn").disabled = state.paying || !state.stripe || !state.cardElement;
         $("pay-btn").textContent = state.paying ? "Оплата…" : "Оплатить картой";
@@ -537,7 +548,7 @@
                 ${failure ? `<div class="muted small" style="margin-top: 6px; color: var(--danger)">${escapeHtml(failure)}</div>` : ""}
               </div>
               <div class="order-actions">
-                ${pending ? `<button class="btn primary small" data-payment-action="pay" data-id="${escapeHtml(payment.payment_id)}">Оплатить</button>` : ""}
+                ${pending && payment.client_secret ? `<button class="btn primary small" data-payment-action="pay" data-id="${escapeHtml(payment.payment_id)}">Оплатить</button>` : ""}
                 ${pending ? `<button class="btn ghost small" data-payment-action="check" data-id="${escapeHtml(payment.payment_id)}">Проверить статус</button>` : ""}
               </div>
             </div>
@@ -545,11 +556,93 @@
         }).join("");
       }
 
-      async function refreshPayments() {
+      async function refreshPayments(resetPolling = false) {
         if (!validateCustomer()) return;
         const payments = await api("/api/v1/payments?limit=50");
         state.payments = payments;
         renderPayments(payments);
+        if (resetPolling) paymentPollAttempts = 0;
+        schedulePaymentPolling();
+      }
+
+      function pendingPaymentIds() {
+        const ids = [];
+        const add = (payment) => {
+          if (payment && payment.status === "pending" && !ids.includes(payment.payment_id)) {
+            ids.push(payment.payment_id);
+          }
+        };
+        add(state.currentPayment);
+        state.payments.forEach(add);
+        return ids.slice(0, PAYMENT_POLL.maxPayments);
+      }
+
+      function schedulePaymentPolling(resetAttempts = false) {
+        if (paymentPollTimer) {
+          clearTimeout(paymentPollTimer);
+          paymentPollTimer = null;
+        }
+        if (resetAttempts) paymentPollAttempts = 0;
+        const ids = pendingPaymentIds();
+        if (!ids.length || document.hidden || paymentPollAttempts >= PAYMENT_POLL.maxAttempts) {
+          return;
+        }
+        const delay = Math.min(
+          PAYMENT_POLL.baseDelayMs * Math.pow(1.5, paymentPollAttempts),
+          PAYMENT_POLL.maxDelayMs,
+        );
+        paymentPollTimer = setTimeout(pollPendingPayments, delay);
+      }
+
+      async function pollPendingPayments() {
+        paymentPollTimer = null;
+        if (paymentPollBusy || document.hidden) return;
+        const ids = pendingPaymentIds();
+        if (!ids.length) return;
+        paymentPollBusy = true;
+        let changed = false;
+        try {
+          for (const paymentId of ids) {
+            try {
+              const details = await api(`/api/v1/payments/${encodeURIComponent(paymentId)}`);
+              const index = state.payments.findIndex((item) => item.payment_id === paymentId);
+              if (index >= 0) {
+                const previous = state.payments[index];
+                if (previous.status !== details.status) {
+                  changed = true;
+                  const label = STATUS_LABELS[details.status] || details.status;
+                  showToast(
+                    `Платёж на ${money(details.amount)} ${details.currency}: ${label}`,
+                    details.status === "failed" ? "error" : "success",
+                  );
+                }
+                state.payments[index] = { ...previous, ...details };
+              }
+              if (state.currentPayment && state.currentPayment.payment_id === paymentId) {
+                if (state.currentPayment.status !== details.status) changed = true;
+                state.currentPayment = { ...state.currentPayment, ...details };
+                renderPayment();
+              }
+            } catch (_) {
+              // Transient errors are retried on the next poll tick.
+            }
+          }
+          if (changed) {
+            paymentPollAttempts = 0;
+            await Promise.all([
+              refreshWallet(),
+              refreshTransactions(),
+              refreshOrders(),
+              refreshPayments(),
+            ]);
+          } else {
+            paymentPollAttempts += 1;
+            renderPayments(state.payments);
+          }
+        } finally {
+          paymentPollBusy = false;
+          schedulePaymentPolling();
+        }
       }
 
       function renderOrders(orders) {
@@ -586,13 +679,13 @@
         renderOrders(orders);
       }
 
-      async function refreshAll() {
+      async function refreshAll(resetPolling = false) {
         try {
           await Promise.all([
             refreshWallet(),
             refreshTransactions(),
             refreshOrders(),
-            refreshPayments(),
+            refreshPayments(resetPolling),
           ]);
         } catch (err) {
           showToast(err.message || "Не удалось загрузить данные", "error");
@@ -751,6 +844,7 @@
               state.currentPayment = { ...state.currentPayment, ...details };
               renderPayment();
             }
+            paymentPollAttempts = 0;
             await Promise.all([refreshWallet(), refreshTransactions(), refreshPayments()]);
           } catch (err) {
             showToast(err.message || "Не удалось проверить платёж", "error");
@@ -777,11 +871,26 @@
             const cancelOk = cancelResult.status === "fulfilled";
             await refreshAll();
             if (payOk && cancelOk) {
-              showToast("Гонка: pay выполнен, затем cancel вернул деньги. Итог: заказ отменён, баланс не изменился", "success");
-            } else if (cancelOk && !payOk && payResult.reason && payResult.reason.code === "order_cancelled") {
-              showToast("Гонка: cancel успел раньше, pay получил 409 order_cancelled. Итог: заказ отменён, списания не было", "success");
+              showToast("Оплата прошла первой, затем отмена вернула деньги. Итог: заказ отменён, баланс не изменился", "success");
+            } else if (cancelOk && !payOk) {
+              const payError = payResult.reason;
+              const suffix = payError && payError.code ? ` (${payError.code})` : "";
+              showToast(
+                `Отмена заказа прошла первой: заказ отменён, деньги не списаны; оплата не выполнена${suffix}`,
+                "success",
+              );
+            } else if (payOk && !cancelOk) {
+              const cancelError = cancelResult.reason;
+              const suffix = cancelError && cancelError.code ? ` (${cancelError.code})` : "";
+              showToast(`Оплата прошла, но отмена не выполнена${suffix} — проверьте статус заказа`, "error");
             } else {
-              showToast("Гонка завершилась с неожиданным исходом — проверьте историю и статус заказа", "error");
+              const payError = payResult.reason;
+              const cancelError = cancelResult.reason;
+              const details = [
+                payError && (payError.message || payError.code),
+                cancelError && (cancelError.message || cancelError.code),
+              ].filter(Boolean).join("; ");
+              showToast(`Оба запроса не выполнены${details ? `: ${details}` : ""}`, "error");
             }
             return;
           }
@@ -815,17 +924,32 @@
         event.target.value = value;
         if (!validateCustomer()) return;
         localStorage.setItem("demo_customer_id", value);
+        if (paymentPollTimer) {
+          clearTimeout(paymentPollTimer);
+          paymentPollTimer = null;
+        }
+        paymentPollAttempts = 0;
         resetPayment();
-        await refreshAll();
+        await refreshAll(true);
       });
 
       $("customer-id").addEventListener("keydown", (event) => {
         if (event.key === "Enter") event.target.blur();
       });
 
-      $("refresh-btn").addEventListener("click", refreshAll);
-      $("refresh-history-btn").addEventListener("click", () => refreshAll());
-      $("refresh-payments-btn").addEventListener("click", () => refreshAll());
+      $("refresh-btn").addEventListener("click", () => refreshAll(true));
+      $("refresh-history-btn").addEventListener("click", () => refreshAll(true));
+      $("refresh-payments-btn").addEventListener("click", () => refreshAll(true));
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          if (paymentPollTimer) {
+            clearTimeout(paymentPollTimer);
+            paymentPollTimer = null;
+          }
+        } else {
+          schedulePaymentPolling();
+        }
+      });
 
       async function init() {
         const savedCustomer = localStorage.getItem("demo_customer_id");
@@ -840,7 +964,7 @@
         }
         initStripe();
         renderPayment();
-        await refreshAll();
+        await refreshAll(true);
       }
 
       init();
